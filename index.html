@@ -41,14 +41,14 @@
       position: fixed;
       top: 0;
       left: 0;
-      width: 100vw;
-      height: 100vh;
+      width: var(--vw, 100vw);
+      height: var(--vh, 100vh);
       overflow: hidden;
       touch-action: none;
     }
     body.force-landscape #viewport-root {
-      width: 100vh;
-      height: 100vw;
+      width: var(--vh, 100vh);
+      height: var(--vw, 100vw);
       transform: rotate(90deg) translateY(-100%);
       transform-origin: top left;
     }
@@ -1109,6 +1109,13 @@
       return aspect < 1.0 ? clamp(56 + (1.0 - aspect) * 44, 58, 80) : 56;
     }
 
+    function syncViewportCss() {
+      const st = document.documentElement.style;
+      st.setProperty('--vw', window.innerWidth + 'px');
+      st.setProperty('--vh', window.innerHeight + 'px');
+      document.body.classList.toggle('force-landscape', forceLandscape && window.innerWidth < window.innerHeight);
+    }
+    syncViewportCss();
     const initVP = getViewportSize();
     let DPR = Math.min(window.devicePixelRatio || 1, PERF.maxDPR);
     renderer.setPixelRatio(DPR);
@@ -4611,7 +4618,6 @@
 
     function toggleLandscape() {
       forceLandscape = !forceLandscape;
-      document.body.classList.toggle('force-landscape', forceLandscape);
       if (btnLandscape) {
         btnLandscape.classList.toggle('active', forceLandscape);
         const fullSpan = btnLandscape.querySelector('.lbl-full');
@@ -5085,6 +5091,43 @@
       return true;
     }
 
+    // =========================================================================
+    // 商會版配樂〈豐盛跨年〉：真樂器音色的錄音檔，跟著煙火時間走（音檔第 1 秒＝按下起飛）
+    // =========================================================================
+    const music = { buf: null, failed: false, src: null, gain: null, mode: '', from: 0, at: 0 };
+    const MUSIC_LOOP = [76, 92], MUSIC_LEAD = 1.0;
+    const synthOff = () => !music.failed;   // 錄音檔載不到時，才用回程式合成的聲音
+    (async () => {
+      try {
+        const r = await fetch('music.mp3'); if (!r.ok) throw new Error('music');
+        const raw = await r.arrayBuffer(), Off = window.OfflineAudioContext || window.webkitOfflineAudioContext, c = new Off(2, 1, 44100);
+        music.buf = await new Promise((ok, no) => { const p = c.decodeAudioData(raw, ok, no); if (p && p.catch) p.catch(no); });
+      } catch (_) { music.failed = true; }
+    })();
+    const musicPos = () => music.from + (audioState.ctx.currentTime - music.at);   // 不含循環折返的位置
+    function startMusic(pos, mode) {
+      const ctx = audioState.ctx, now = ctx.currentTime;
+      if (music.src) { music.gain.gain.cancelScheduledValues(now); music.gain.gain.setValueAtTime(music.gain.gain.value, now); music.gain.gain.linearRampToValueAtTime(0, now + 0.3); music.src.stop(now + 0.35); }
+      const s = ctx.createBufferSource(), g = ctx.createGain(), len = MUSIC_LOOP[1] - MUSIC_LOOP[0];
+      s.buffer = music.buf; s.loop = true; s.loopStart = MUSIC_LOOP[0]; s.loopEnd = MUSIC_LOOP[1];
+      g.gain.setValueAtTime(0, now); g.gain.linearRampToValueAtTime(1.0, now + (pos < 1.5 ? 0.03 : 0.5));
+      s.connect(g); g.connect(audioState.masterGain);
+      s.start(now, pos < MUSIC_LOOP[1] ? pos : MUSIC_LOOP[0] + (pos - MUSIC_LOOP[0]) % len);
+      music.src = s; music.gain = g; music.mode = mode; music.from = pos; music.at = now;
+    }
+    // 每格呼叫：該換段就換段；手機跑得慢時，讓畫面跟上音樂。回傳畫面時間要補多少秒
+    function syncMusic(dt) {
+      if (!music.buf || !audioState.ctx || !audioState.unlocked || audioState.ctx.state !== 'running') return 0;
+      const show = nyePhase !== 'idle', want = show ? nyeTime + MUSIC_LEAD : MUSIC_LOOP[0];
+      if (music.mode !== (show ? 'show' : 'idle')) { startMusic(want, show ? 'show' : 'idle'); return 0; }
+      if (!show) return 0;
+      const pos = musicPos();
+      if (want >= MUSIC_LOOP[0] && pos >= MUSIC_LOOP[0]) return 0;   // 已進入循環段，不必再對時
+      const diff = pos - want;
+      if (Math.abs(diff) > 1.5) { startMusic(want, 'show'); return 0; }
+      return Math.abs(diff) < 0.03 ? 0 : clamp(diff * Math.min(1, dt * 4), -dt * 0.5, 0.12);
+    }
+
     function unlockHealingAudio() {
       if (audioState.userMuted) return;
       if (!initHealingAudio()) return;
@@ -5127,6 +5170,7 @@
 
     // Lush detuned sine + soft triangle breathing pad / strings
     function playPadChord(chord, dur = 7.5, gainScale = 1.0) {
+      if (synthOff()) return;
       if (!audioState.ctx || !audioState.unlocked || audioState.muted) return;
       const ctx = audioState.ctx;
       const t0 = ctx.currentTime;
@@ -5167,6 +5211,7 @@
 
     // Intimate felt piano note: fundamental + 2nd/3rd harmonics + subtle 15ms hammer thump
     function playFeltPiano(midi, velocity = 0.8, delay = 0.0, dur = 3.4) {
+      if (synthOff()) return;
       if (!audioState.ctx || !audioState.unlocked || audioState.muted) return;
       const ctx = audioState.ctx;
       const t0 = ctx.currentTime + delay;
@@ -5227,6 +5272,7 @@
 
     // Warm celesta / bell harmonic chime for countdown & firework sparkles
     function playCelestaBell(midi, velocity = 0.6, delay = 0.0, dur = 2.6) {
+      if (synthOff()) return;
       if (!audioState.ctx || !audioState.unlocked || audioState.muted) return;
       const ctx = audioState.ctx;
       const t0 = ctx.currentTime + delay;
@@ -5654,11 +5700,11 @@
     const elBack = document.getElementById('back-to-logo');
     function layoutSky() {   // 依畫面比例決定大小，直式手機也不會切到標誌
       const visH = 2 * Math.tan(camera.fov * Math.PI / 360) * SKY_D;
-      const w = Math.min(visH * camera.aspect * 0.90, visH * 0.56 * 1.6), h = w * 0.625;
+      const w = Math.min(visH * camera.aspect * 0.90, visH * 0.50 * 1.6), h = w * 0.625;
       skySize.value = w;
       skyPx.value = clamp((w / visH) * getViewportSize().h * DPR / 105, 2.2, 13);
       dir.center.set(dir.base.x, dir.base.y + 9 + h * 0.5, dir.base.z - SKY_D);
-      dir.look.copy(dir.center); dir.look.y -= visH * 0.13;
+      dir.look.copy(dir.center); dir.look.y -= visH * 0.09;
       skyGroup.position.copy(dir.center);
     }
     function resetDirector() {
@@ -5718,7 +5764,7 @@
     // --- 祝福卡與轉傳 ---
     const $ = (id) => document.getElementById(id);
     let cardShown = false;
-    function openCard() { cardShown = true; $('gala-card').classList.add('on'); document.body.classList.add('card-open'); }
+    function openCard() { cardShown = true; count('finish', true); $('gala-card').classList.add('on'); document.body.classList.add('card-open'); }
     function closeCard() { $('gala-card').classList.remove('on'); document.body.classList.remove('card-open'); }
     const cleanName = (s) => String(s || '').replace(/[^\p{L}\p{N} ·．.\-]/gu, '').trim().slice(0, 12);
     let fromName = '';
@@ -5728,14 +5774,15 @@
     function shareText() {
       const n = cleanName($('share-name').value);
       // openExternalBrowser=1：從 LINE 點開時改用手機瀏覽器，3D 畫面比較穩
-      const url = location.origin + location.pathname + '?openExternalBrowser=1' + (n ? '#from=' + encodeURIComponent(n) : '');
+      const url = location.origin + location.pathname + '?openExternalBrowser=1&s=1' + (n ? '#from=' + encodeURIComponent(n) : '');
       return `2027 新年快樂！${n ? n + ' ' : ''}送您一場可以自己飛的跨年煙火，記得看到天空亮起來的那一刻。\n${url}`;
     }
     const sharing = (on) => { $('share-box').classList.toggle('on', on); $('gala-card').classList.toggle('sharing', on); $('share-msg').textContent = ''; };
     bindTap($('btn-share'), () => sharing(true));
     bindTap($('btn-share-back'), () => sharing(false));
-    bindTap($('btn-send-line'), () => { window.open('https://line.me/R/share?text=' + encodeURIComponent(shareText()), '_blank', 'noopener'); });
+    bindTap($('btn-send-line'), () => { count('line'); window.open('https://line.me/R/share?text=' + encodeURIComponent(shareText()), '_blank', 'noopener'); });
     bindTap($('btn-copy'), async () => {
+      count('copy');
       const text = shareText();
       try { await navigator.clipboard.writeText(text); $('share-msg').textContent = '已複製，到聊天室貼上就可以了'; }
       catch (_) { $('share-msg').textContent = text; }
@@ -5743,6 +5790,26 @@
     bindTap($('btn-again'), () => { replayNewYear(); startNewYearTakeoff({ withAutoSkim: true }); });
     bindTap($('btn-fly'), closeCard);
     $('share-name').addEventListener('keydown', (e) => e.stopPropagation());
+    $('share-name').addEventListener('blur', () => setTimeout(onResize, 300));
+    // --- 只記次數，不送名字或任何個人資料；只有正式網址才記，網址加 nocount 也不記 ---
+    const COUNT_URL = 'https://script.google.com/macros/s/AKfycbxAalxlviWzLYSfHx886o9GocVeL-JIL8Vd3OzfpJsAZPpMEOxiz_8e7v2YbNxoFYA3/exec';
+    const COUNT_ON = window.__countTest || (location.hostname === 'fooicebo-wq.github.io' && !/[?&]nocount/.test(location.search));
+    const counted = new Set();
+    function count(ev, once) {
+      if (!COUNT_ON || (once && counted.has(ev))) return;
+      counted.add(ev);
+      const body = new URLSearchParams({ e: ev });
+      try { if (navigator.sendBeacon && navigator.sendBeacon(COUNT_URL, body)) return; } catch (_) {}
+      fetch(COUNT_URL, { method: 'POST', mode: 'no-cors', keepalive: true, body }).catch(() => {});
+    }
+    const remember = (box, k) => { try { if (box.getItem(k)) return false; box.setItem(k, '1'); } catch (_) {} return true; };
+    if (COUNT_ON) {
+      if (remember(sessionStorage, 'fs27')) {   // 同一次瀏覽重新整理不重複算
+        count('visit');
+        if (/[?&]s=1/.test(location.search) || fromName) count('shared_in');
+      }
+      if (remember(localStorage, 'fs27')) count('device');
+    }
 
     // Initialize exact midnight state
     applyDawnEnvironment(0.0);
@@ -5750,6 +5817,8 @@
 
     // Resize handling (respects virtual CSS landscape, portrait wide-angle FOV & mobile DPR)
     function onResize() {
+      if (document.activeElement && document.activeElement.id === 'share-name') return;   // 打字時鍵盤彈出不重排
+      syncViewportCss();
       const { w, h } = getViewportSize();
       const targetFov = computeTargetFov(w, h);
       DPR = Math.min(window.devicePixelRatio || 1, PERF.maxDPR);
@@ -5775,6 +5844,10 @@
       }
     }
     window.addEventListener('resize', onResize);
+    // 手機轉向後，瀏覽器常慢一拍才給正確大小，所以補量幾次
+    const resizeSoon = () => { for (const ms of [60, 300, 800]) setTimeout(onResize, ms); };
+    window.addEventListener('orientationchange', resizeSoon);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { if (window.visualViewport.scale < 1.01) onResize(); });
 
     // =========================================================================
     // 16. Main Animation Loop
@@ -6057,7 +6130,7 @@
 
       // --- Update NYE 3-Act Timeline (5s Countdown + 125s Fireworks + 15s Sunrise) ---
       if (nyePhase === 'countdown' || nyePhase === 'dawn') {
-        nyeTime += dt;
+        nyeTime += dt + syncMusic(dt);
         updateClockUI(nyeTime, nyePhase);
 
         if (nyeTime < 5.0) {
@@ -6487,6 +6560,7 @@
 
       // --- Healing procedural soundtrack update ---
       const totalSpeed = Math.hypot(droneVel.x, droneVel.z, droneVel.y);
+      if (nyePhase === 'idle') syncMusic(dt);
       updateHealingAudio(dt, dawnProgress, totalSpeed);
 
       // --- Telemetry HUD (shows km distance when exploring far across the 8.4 km world) ---
